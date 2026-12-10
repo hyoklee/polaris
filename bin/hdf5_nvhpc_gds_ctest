@@ -1,0 +1,177 @@
+#!/bin/bash
+# Submit a Polaris PBS job that:
+#   1. loads the latest NVHPC (PrgEnv-nvidia + newest nvidia/* module)
+#   2. picks the newest CUDA toolkit (with cuFile) supported by the GPU driver
+#   3. builds HDF5 (parallel + subfiling VFD, shared) and runs
+#      `ctest -D Continuous`, submitting to my.cdash.org project HDF5
+#   4. builds the HDF5 GDS VFD (hpc-io/vfd-gds) against that HDF5 and runs
+#      `ctest -D Continuous`, submitting to the same CDash project
+#
+# BUILDNAME = nvhpc-<ver>/cuda-<ver>/par-subf          (HDF5)
+#             nvhpc-<ver>/cuda-<ver>/vfd-gds           (GDS VFD)
+#
+# Overridable via environment when running this script:
+#   PBS_ACCOUNT (radix-io)  PBS_QUEUE (capacity)  PBS_WALLTIME (03:00:00)
+#   CI_ROOT (/lus/eagle/projects/radix-io/hyoklee/ci)
+#   HDF5_REPO (https://github.com/HDFGroup/hdf5.git)  HDF5_BRANCH (develop)
+#   GDS_REPO (https://github.com/hpc-io/vfd-gds.git)  GDS_BRANCH (master)
+#   HDF_TEST_EXPRESS (3)   CTEST_JOBS (8)
+#   BLOCK=1  -> wait for the job to finish (qsub -W block=true)
+
+PBS_ACCOUNT=${PBS_ACCOUNT:-radix-io}
+PBS_QUEUE=${PBS_QUEUE:-capacity}
+PBS_WALLTIME=${PBS_WALLTIME:-03:00:00}
+LOG_DIR=/home/hyoklee/log
+mkdir -p "$LOG_DIR"
+
+QSUB_ARGS=(
+  -N hdf5_nvhpc_gds
+  -A "$PBS_ACCOUNT"
+  -q "$PBS_QUEUE"
+  -l select=1:system=polaris
+  -l walltime="$PBS_WALLTIME"
+  -l filesystems=home:eagle
+  -j oe
+  -o "$LOG_DIR/hdf5_nvhpc_gds.log"
+  -v "CI_ROOT=${CI_ROOT:-/lus/eagle/projects/radix-io/hyoklee/ci},HDF5_REPO=${HDF5_REPO:-https://github.com/HDFGroup/hdf5.git},HDF5_BRANCH=${HDF5_BRANCH:-develop},GDS_REPO=${GDS_REPO:-https://github.com/hpc-io/vfd-gds.git},GDS_BRANCH=${GDS_BRANCH:-master},HDF_TEST_EXPRESS=${HDF_TEST_EXPRESS:-3},CTEST_JOBS=${CTEST_JOBS:-8}"
+)
+[ "${BLOCK:-0}" = "1" ] && QSUB_ARGS+=(-W block=true)
+
+qsub "${QSUB_ARGS[@]}" <<'PBS'
+#!/bin/bash
+set -uo pipefail
+
+# ---------------------------------------------------------------------------
+# Proxy for outbound git / CDash traffic from compute nodes
+# ---------------------------------------------------------------------------
+export http_proxy=http://proxy.alcf.anl.gov:3128
+export https_proxy=$http_proxy HTTP_PROXY=$http_proxy HTTPS_PROXY=$http_proxy
+
+CMAKE_BIN=/home/hyoklee/miniconda3/bin
+export PATH=${CMAKE_BIN}:$PATH
+
+# ---------------------------------------------------------------------------
+# Latest NVHPC
+# ---------------------------------------------------------------------------
+module load PrgEnv-nvidia
+NV_MOD=$(module -t avail nvidia 2>&1 | grep -E '^nvidia/[0-9]' | sed 's/(default)//' | sort -V | tail -1)
+module load "$NV_MOD" cray-mpich
+NVHPC_VER=${NV_MOD#nvidia/}
+module list 2>&1
+
+# ---------------------------------------------------------------------------
+# Newest CUDA toolkit with cuFile that the driver supports
+# ---------------------------------------------------------------------------
+DRV_CUDA=$(nvidia-smi 2>/dev/null | sed -n 's/.*CUDA Version: *\([0-9.]*\).*/\1/p' | head -1)
+CUDA_HOME=
+for d in $(ls -d /soft/compilers/cudatoolkit/cuda-* | sort -V -r); do
+  v=${d##*/cuda-}
+  [ -e "$d/lib64/libcufile.so" ] || continue
+  if [ -n "$DRV_CUDA" ]; then
+    mm=$(echo "$v" | cut -d. -f1,2)
+    [ "$(printf '%s\n%s\n' "$mm" "$DRV_CUDA" | sort -V | tail -1)" = "$DRV_CUDA" ] || continue
+  fi
+  CUDA_HOME=$d; CUDA_VER=$v; break
+done
+if [ -z "$CUDA_HOME" ]; then echo "No usable CUDA toolkit with cuFile found"; exit 1; fi
+export CUDA_HOME CUDAToolkit_ROOT=$CUDA_HOME
+export PATH=$CUDA_HOME/bin:$PATH
+export LD_LIBRARY_PATH=$CUDA_HOME/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+
+TAG="nvhpc-${NVHPC_VER}/cuda-${CUDA_VER}"
+echo "==== $TAG  (driver CUDA ${DRV_CUDA:-unknown})  job ${PBS_JOBID:-} on $(hostname) $(date)"
+
+# ---------------------------------------------------------------------------
+# Runtime settings
+# ---------------------------------------------------------------------------
+export HDF5_USE_FILE_LOCKING=FALSE        # Lustre flock issues with PHDF5
+export HDF5TestExpress=$HDF_TEST_EXPRESS
+[ -f /home/hyoklee/cufile.json ] && export CUFILE_ENV_PATH_JSON=/home/hyoklee/cufile.json
+export MPICH_GPU_SUPPORT_ENABLED=0
+
+KEY=$(echo "$TAG" | tr '/' '_')
+SRC_HDF5=$CI_ROOT/hdf5
+SRC_GDS=$CI_ROOT/vfd-gds
+BLD_HDF5=$CI_ROOT/build/$KEY/hdf5
+BLD_GDS=$CI_ROOT/build/$KEY/vfd-gds
+INST_HDF5=$CI_ROOT/install/$KEY/hdf5
+mkdir -p "$CI_ROOT"
+
+# Dedicated clones: Continuous runs `git pull` in the source tree
+[ -d "$SRC_HDF5/.git" ] || git clone -b "$HDF5_BRANCH" "$HDF5_REPO" "$SRC_HDF5"
+[ -d "$SRC_GDS/.git" ]  || git clone -b "$GDS_BRANCH"  "$GDS_REPO"  "$SRC_GDS"
+
+# vfd-gds ships no CTestConfig.cmake; point it at my.cdash.org HDF5
+if [ ! -f "$SRC_GDS/CTestConfig.cmake" ]; then
+  cat > "$SRC_GDS/CTestConfig.cmake" <<'EOF'
+set(CTEST_PROJECT_NAME "HDF5")
+set(CTEST_NIGHTLY_START_TIME "18:00:00 CST")
+set(CTEST_DROP_METHOD "https")
+set(CTEST_DROP_SITE "my.cdash.org")
+set(CTEST_DROP_LOCATION "/submit.php?project=HDF5")
+set(CTEST_DROP_SITE_CDASH TRUE)
+EOF
+fi
+
+# ---------------------------------------------------------------------------
+# [1] HDF5: parallel + subfiling, ctest -D Continuous
+# ---------------------------------------------------------------------------
+rm -rf "$BLD_HDF5" "$INST_HDF5"; mkdir -p "$BLD_HDF5"
+cd "$BLD_HDF5"
+cmake "$SRC_HDF5" \
+  -DCMAKE_C_COMPILER=cc -DCMAKE_CXX_COMPILER=CC -DCMAKE_Fortran_COMPILER=ftn \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="$INST_HDF5" \
+  -DBUILD_SHARED_LIBS=ON -DBUILD_STATIC_LIBS=OFF \
+  -DHDF_PACKAGE_NAMESPACE="" \
+  -DHDF5_ENABLE_PARALLEL=ON \
+  -DHDF5_ENABLE_SUBFILING_VFD=ON \
+  -DHDF5_BUILD_CPP_LIB=OFF -DHDF5_BUILD_FORTRAN=OFF -DHDF5_BUILD_JAVA=OFF \
+  -DHDF5_BUILD_EXAMPLES=OFF \
+  -DBUILD_TESTING=ON -DHDF_TEST_EXPRESS="$HDF_TEST_EXPRESS" \
+  -DMPIEXEC_EXECUTABLE="$(command -v mpiexec)" \
+  -DMPIEXEC_NUMPROC_FLAG=-n \
+  -DMPIEXEC_MAX_NUMPROCS=4 \
+  -DSITE=polaris \
+  -DBUILDNAME="${TAG}/par-subf" \
+  -DCTEST_DROP_SITE_INIT=my.cdash.org \
+  -DCTEST_DROP_LOCATION_INIT="/submit.php?project=HDF5" \
+  2>&1 | tail -40
+
+ctest -D Continuous -j "$CTEST_JOBS" --output-on-failure 2>&1 | tail -150
+HDF5_RC=${PIPESTATUS[0]}
+echo "  HDF5 ctest exit: $HDF5_RC"
+
+cmake --build "$BLD_HDF5" -j 32 && cmake --install "$BLD_HDF5" >/dev/null
+INSTALL_RC=$?
+
+# ---------------------------------------------------------------------------
+# [2] GDS VFD against the HDF5 above, ctest -D Continuous
+# ---------------------------------------------------------------------------
+GDS_RC=1
+if [ $INSTALL_RC -eq 0 ]; then
+  rm -rf "$BLD_GDS"; mkdir -p "$BLD_GDS"; cd "$BLD_GDS"
+  export LD_LIBRARY_PATH=$INST_HDF5/lib:$LD_LIBRARY_PATH
+  cmake "$SRC_GDS" \
+    -DCMAKE_C_COMPILER=cc -DCMAKE_CXX_COMPILER=CC \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    -DHDF5_DIR="$INST_HDF5/cmake" \
+    -DCMAKE_PREFIX_PATH="$INST_HDF5" \
+    -DCUDAToolkit_ROOT="$CUDA_HOME" \
+    -DBUILD_TESTING=ON -DBUILD_EXAMPLES=ON -DBUILD_DOCUMENTATION=OFF \
+    -DSITE=polaris \
+    -DBUILDNAME="${TAG}/vfd-gds" \
+    2>&1 | tail -40
+  export HDF5_PLUGIN_PATH=$BLD_GDS/bin
+  ctest -D Continuous --output-on-failure 2>&1 | tail -80
+  GDS_RC=${PIPESTATUS[0]}
+  echo "  GDS VFD ctest exit: $GDS_RC"
+else
+  echo "HDF5 install failed; skipping GDS VFD"
+fi
+
+echo "==== Done $(date)  HDF5=$HDF5_RC GDS=$GDS_RC"
+echo "CDash: https://my.cdash.org/index.php?project=HDF5"
+[ $HDF5_RC -eq 0 ] && [ $GDS_RC -eq 0 ]
+PBS
