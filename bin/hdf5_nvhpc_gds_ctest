@@ -2,13 +2,13 @@
 # Submit a Polaris PBS job that:
 #   1. loads the latest NVHPC (PrgEnv-nvidia + newest nvidia/* module)
 #   2. picks the newest CUDA toolkit (with cuFile) supported by the GPU driver
-#   3. builds HDF5 (parallel + subfiling VFD, shared) and runs the
-#      Continuous dashboard (all steps run, even with no new commits),
+#   3. builds HDF5 (parallel + subfiling VFD + zlib + szip, shared) and runs
+#      the Continuous dashboard (all steps run, even with no new commits),
 #      submitting to my.cdash.org project HDF5
 #   4. builds the HDF5 GDS VFD (hpc-io/vfd-gds) against that HDF5 and runs
 #      the same Continuous dashboard, submitting to the same CDash project
 #
-# BUILDNAME = nvhpc-<ver>/cuda-<ver>/par-subf          (HDF5)
+# BUILDNAME = nvhpc-<ver>/cuda-<ver>/par-subf-zlib-szip (HDF5)
 #             nvhpc-<ver>/cuda-<ver>/vfd-gds           (GDS VFD)
 #
 # Overridable via environment when running this script:
@@ -147,19 +147,23 @@ endif()
 EOF
 
 # ---------------------------------------------------------------------------
-# [1] HDF5: parallel + subfiling, Continuous dashboard
+# [1] HDF5: parallel + subfiling + zlib (system) + szip (libaec built from
+#     source, downloaded through the proxy), Continuous dashboard
 # ---------------------------------------------------------------------------
 rm -rf "$INST_HDF5"
 IFS=: read -r wh wm ws <<< "$JOB_WALLTIME"
 STOP_AT=$(date -d "@$(( JOB_START + 10#$wh*3600 + 10#$wm*60 + 10#$ws - TEST_RESERVE_MIN*60 ))" +%H:%M:%S)
 echo "  HDF5 tests stop at $STOP_AT"
 
-DASH_SRC=$SRC_HDF5 DASH_BLD=$BLD_HDF5 DASH_NAME="${TAG}/par-subf" \
+DASH_SRC=$SRC_HDF5 DASH_BLD=$BLD_HDF5 DASH_NAME="${TAG}/par-subf-zlib-szip" \
 DASH_JOBS=$CTEST_JOBS DASH_STOP_TIME=$STOP_AT \
 DASH_CMAKE_OPTS="-DCMAKE_C_COMPILER=cc -DCMAKE_CXX_COMPILER=CC \
  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$INST_HDF5 \
  -DBUILD_SHARED_LIBS=ON -DBUILD_STATIC_LIBS=OFF -DHDF_PACKAGE_NAMESPACE= \
  -DHDF5_ENABLE_PARALLEL=ON -DHDF5_ENABLE_SUBFILING_VFD=ON \
+ -DHDF5_ENABLE_ZLIB_SUPPORT=ON \
+ -DHDF5_ENABLE_SZIP_SUPPORT=ON -DHDF5_ENABLE_SZIP_ENCODING=ON \
+ -DSZIP_USE_EXTERNAL=ON -DHDF5_ALLOW_EXTERNAL_SUPPORT=TGZ \
  -DHDF5_BUILD_CPP_LIB=OFF -DHDF5_BUILD_FORTRAN=OFF -DHDF5_BUILD_JAVA=OFF \
  -DHDF5_BUILD_EXAMPLES=OFF -DBUILD_TESTING=ON -DHDF_TEST_EXPRESS=$HDF_TEST_EXPRESS \
  -DMPIEXEC_EXECUTABLE=$(command -v mpiexec) -DMPIEXEC_NUMPROC_FLAG=-n \
