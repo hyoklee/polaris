@@ -8,13 +8,15 @@
 #   4. builds the HDF5 GDS VFD (hpc-io/vfd-gds) against that HDF5 and runs
 #      the same Continuous dashboard, submitting to the same CDash project
 #
-# BUILDNAME = nvhpc-<ver>/cuda-<ver>/par-subf-zlib-szip (HDF5)
-#             nvhpc-<ver>/cuda-<ver>/vfd-gds           (GDS VFD)
+# BUILDNAME = [hk/]nvhpc-<ver>/cuda-<ver>/par-subf-zlib-szip (HDF5)
+#             [hk/]nvhpc-<ver>/cuda-<ver>/vfd-gds           (GDS VFD)
+#   "hk/" marks builds of the hyoklee/hdf5 fork.
 #
 # Overridable via environment when running this script:
 #   PBS_ACCOUNT (radix-io)  PBS_QUEUE (capacity)  PBS_WALLTIME (03:00:00)
 #   CI_ROOT (/lus/eagle/projects/radix-io/hyoklee/ci)
-#   HDF5_REPO (https://github.com/HDFGroup/hdf5.git)  HDF5_BRANCH (develop)
+#   HDF5_REPO (https://github.com/hyoklee/hdf5.git)   HDF5_BRANCH (develop)
+#   BUILD_PREFIX ("hk/" when HDF5_REPO is the hyoklee fork, else empty)
 #   GDS_REPO (https://github.com/hpc-io/vfd-gds.git)  GDS_BRANCH (master)
 #   HDF_TEST_EXPRESS (3)   CTEST_JOBS (8)
 #   TEST_RESERVE_MIN (20) -> HDF5 tests stop this many minutes before walltime
@@ -25,6 +27,10 @@ PBS_ACCOUNT=${PBS_ACCOUNT:-radix-io}
 PBS_QUEUE=${PBS_QUEUE:-capacity}
 PBS_WALLTIME=${PBS_WALLTIME:-03:00:00}
 LOG_DIR=/home/hyoklee/log
+HDF5_REPO=${HDF5_REPO:-https://github.com/hyoklee/hdf5.git}
+if [ -z "${BUILD_PREFIX+x}" ]; then
+  case "$HDF5_REPO" in *github.com[:/]hyoklee/hdf5*) BUILD_PREFIX=hk/ ;; *) BUILD_PREFIX= ;; esac
+fi
 mkdir -p "$LOG_DIR"
 
 QSUB_ARGS=(
@@ -36,7 +42,7 @@ QSUB_ARGS=(
   -l filesystems=home:eagle
   -j oe
   -o "$LOG_DIR/hdf5_nvhpc_gds_${PBS_QUEUE}.log"
-  -v "CI_ROOT=${CI_ROOT:-/lus/eagle/projects/radix-io/hyoklee/ci/${PBS_QUEUE}},HDF5_REPO=${HDF5_REPO:-https://github.com/HDFGroup/hdf5.git},HDF5_BRANCH=${HDF5_BRANCH:-develop},GDS_REPO=${GDS_REPO:-https://github.com/hpc-io/vfd-gds.git},GDS_BRANCH=${GDS_BRANCH:-master},HDF_TEST_EXPRESS=${HDF_TEST_EXPRESS:-3},CTEST_JOBS=${CTEST_JOBS:-8},TEST_RESERVE_MIN=${TEST_RESERVE_MIN:-20},JOB_WALLTIME=${PBS_WALLTIME}"
+  -v "CI_ROOT=${CI_ROOT:-/lus/eagle/projects/radix-io/hyoklee/ci/${PBS_QUEUE}},HDF5_REPO=${HDF5_REPO},BUILD_PREFIX=${BUILD_PREFIX},HDF5_BRANCH=${HDF5_BRANCH:-develop},GDS_REPO=${GDS_REPO:-https://github.com/hpc-io/vfd-gds.git},GDS_BRANCH=${GDS_BRANCH:-master},HDF_TEST_EXPRESS=${HDF_TEST_EXPRESS:-3},CTEST_JOBS=${CTEST_JOBS:-8},TEST_RESERVE_MIN=${TEST_RESERVE_MIN:-20},JOB_WALLTIME=${PBS_WALLTIME}"
 )
 [ "${BLOCK:-0}" = "1" ] && QSUB_ARGS+=(-W block=true)
 
@@ -84,7 +90,7 @@ export CUDA_HOME CUDAToolkit_ROOT=$CUDA_HOME
 export PATH=$CUDA_HOME/bin:$PATH
 export LD_LIBRARY_PATH=$CUDA_HOME/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 
-TAG="nvhpc-${NVHPC_VER}/cuda-${CUDA_VER}"
+TAG="${BUILD_PREFIX}nvhpc-${NVHPC_VER}/cuda-${CUDA_VER}"
 JOB_START=$(date +%s)
 echo "==== $TAG  (driver CUDA ${DRV_CUDA:-unknown})  job ${PBS_JOBID:-} on $(hostname) $(date)"
 
@@ -105,6 +111,11 @@ INST_HDF5=$CI_ROOT/install/$KEY/hdf5
 mkdir -p "$CI_ROOT"
 
 # Dedicated clones: the Continuous dashboard runs `git pull` in the source tree
+# re-clone when the existing checkout tracks a different repo or branch
+if [ -d "$SRC_HDF5/.git" ] && { [ "$(git -C "$SRC_HDF5" remote get-url origin)" != "$HDF5_REPO" ] ||
+     [ "$(git -C "$SRC_HDF5" rev-parse --abbrev-ref HEAD)" != "$HDF5_BRANCH" ]; }; then
+  rm -rf "$SRC_HDF5"
+fi
 [ -d "$SRC_HDF5/.git" ] || git clone -b "$HDF5_BRANCH" "$HDF5_REPO" "$SRC_HDF5"
 [ -d "$SRC_GDS/.git" ]  || git clone -b "$GDS_BRANCH"  "$GDS_REPO"  "$SRC_GDS"
 
