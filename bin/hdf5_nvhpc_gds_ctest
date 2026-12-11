@@ -59,6 +59,9 @@ export PATH=${CMAKE_BIN}:$PATH
 module load PrgEnv-nvidia
 NV_MOD=$(module -t avail nvidia 2>&1 | grep -E '^nvidia/[0-9]' | sed 's/(default)//' | sort -V | tail -1)
 module load "$NV_MOD" cray-mpich
+# darshan is loaded by default and the craype wrappers link libdarshan, which
+# is built against GNU cray-mpich (libmpi_gnu_123.so) -> every test fails to load
+module unload darshan 2>/dev/null
 NVHPC_VER=${NV_MOD#nvidia/}
 module list 2>&1
 
