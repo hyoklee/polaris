@@ -3,7 +3,7 @@
 #   1. loads the latest NVHPC (PrgEnv-nvidia + newest nvidia/* module)
 #   2. picks the newest CUDA toolkit (with cuFile) supported by the GPU driver
 #   3. builds HDF5 (parallel + subfiling VFD, shared) and runs the
-#      Continuous dashboard (all steps forced, even with no new commits),
+#      Continuous dashboard (all steps run, even with no new commits),
 #      submitting to my.cdash.org project HDF5
 #   4. builds the HDF5 GDS VFD (hpc-io/vfd-gds) against that HDF5 and runs
 #      the same forced Continuous dashboard, submitting to the same CDash project
@@ -145,7 +145,10 @@ cmake "$SRC_HDF5" \
 IFS=: read -r wh wm ws <<< "$JOB_WALLTIME"
 STOP_AT=$(date -d "@$(( JOB_START + 10#$wh*3600 + 10#$wm*60 + 10#$ws - TEST_RESERVE_MIN*60 ))" +%H:%M:%S)
 echo "  HDF5 tests stop at $STOP_AT"
-ctest -M Continuous -T Start -T Update -T Configure -T Build -T Test -T Submit -j "$CTEST_JOBS" --stop-time "$STOP_AT" --output-on-failure 2>&1 | tail -150
+# Continuous model aborts after Update when no new commits arrived, so run
+# Start/Update first and the remaining steps in a second invocation.
+ctest -M Continuous -T Start -T Update 2>&1 | tail -20
+ctest -M Continuous -T Configure -T Build -T Test -T Submit -j "$CTEST_JOBS" --stop-time "$STOP_AT" --output-on-failure 2>&1 | tail -150
 HDF5_RC=${PIPESTATUS[0]}
 echo "  HDF5 ctest exit: $HDF5_RC"
 
@@ -171,7 +174,8 @@ if [ $INSTALL_RC -eq 0 ]; then
     -DBUILDNAME="${TAG}/vfd-gds" \
     2>&1 | tail -40
   export HDF5_PLUGIN_PATH=$BLD_GDS/bin
-  ctest -M Continuous -T Start -T Update -T Configure -T Build -T Test -T Submit --output-on-failure 2>&1 | tail -80
+  ctest -M Continuous -T Start -T Update 2>&1 | tail -20
+  ctest -M Continuous -T Configure -T Build -T Test -T Submit --output-on-failure 2>&1 | tail -80
   GDS_RC=${PIPESTATUS[0]}
   echo "  GDS VFD ctest exit: $GDS_RC"
 else
