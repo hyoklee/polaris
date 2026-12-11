@@ -117,6 +117,10 @@ if [ -d "$SRC_HDF5/.git" ] && { [ "$(git -C "$SRC_HDF5" remote get-url origin)" 
   rm -rf "$SRC_HDF5"
 fi
 [ -d "$SRC_HDF5/.git" ] || git clone -b "$HDF5_BRANCH" "$HDF5_REPO" "$SRC_HDF5"
+if [ -d "$SRC_GDS/.git" ] && { [ "$(git -C "$SRC_GDS" remote get-url origin)" != "$GDS_REPO" ] ||
+     [ "$(git -C "$SRC_GDS" rev-parse --abbrev-ref HEAD)" != "$GDS_BRANCH" ]; }; then
+  rm -rf "$SRC_GDS"
+fi
 [ -d "$SRC_GDS/.git" ]  || git clone -b "$GDS_BRANCH"  "$GDS_REPO"  "$SRC_GDS"
 
 # CTest dashboard script. `ctest -D/-M Continuous` refuses to configure,
