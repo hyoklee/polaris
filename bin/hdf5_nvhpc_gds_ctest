@@ -16,6 +16,8 @@
 #   HDF5_REPO (https://github.com/HDFGroup/hdf5.git)  HDF5_BRANCH (develop)
 #   GDS_REPO (https://github.com/hpc-io/vfd-gds.git)  GDS_BRANCH (master)
 #   HDF_TEST_EXPRESS (3)   CTEST_JOBS (8)
+#   TEST_RESERVE_MIN (20) -> HDF5 tests stop this many minutes before walltime
+#                            ends so GDS VFD + CDash submit still run
 #   BLOCK=1  -> wait for the job to finish (qsub -W block=true)
 
 PBS_ACCOUNT=${PBS_ACCOUNT:-radix-io}
@@ -32,8 +34,8 @@ QSUB_ARGS=(
   -l walltime="$PBS_WALLTIME"
   -l filesystems=home:eagle
   -j oe
-  -o "$LOG_DIR/hdf5_nvhpc_gds.log"
-  -v "CI_ROOT=${CI_ROOT:-/lus/eagle/projects/radix-io/hyoklee/ci},HDF5_REPO=${HDF5_REPO:-https://github.com/HDFGroup/hdf5.git},HDF5_BRANCH=${HDF5_BRANCH:-develop},GDS_REPO=${GDS_REPO:-https://github.com/hpc-io/vfd-gds.git},GDS_BRANCH=${GDS_BRANCH:-master},HDF_TEST_EXPRESS=${HDF_TEST_EXPRESS:-3},CTEST_JOBS=${CTEST_JOBS:-8}"
+  -o "$LOG_DIR/hdf5_nvhpc_gds_${PBS_QUEUE}.log"
+  -v "CI_ROOT=${CI_ROOT:-/lus/eagle/projects/radix-io/hyoklee/ci/${PBS_QUEUE}},HDF5_REPO=${HDF5_REPO:-https://github.com/HDFGroup/hdf5.git},HDF5_BRANCH=${HDF5_BRANCH:-develop},GDS_REPO=${GDS_REPO:-https://github.com/hpc-io/vfd-gds.git},GDS_BRANCH=${GDS_BRANCH:-master},HDF_TEST_EXPRESS=${HDF_TEST_EXPRESS:-3},CTEST_JOBS=${CTEST_JOBS:-8},TEST_RESERVE_MIN=${TEST_RESERVE_MIN:-20},JOB_WALLTIME=${PBS_WALLTIME}"
 )
 [ "${BLOCK:-0}" = "1" ] && QSUB_ARGS+=(-W block=true)
 
@@ -79,6 +81,7 @@ export PATH=$CUDA_HOME/bin:$PATH
 export LD_LIBRARY_PATH=$CUDA_HOME/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 
 TAG="nvhpc-${NVHPC_VER}/cuda-${CUDA_VER}"
+JOB_START=$(date +%s)
 echo "==== $TAG  (driver CUDA ${DRV_CUDA:-unknown})  job ${PBS_JOBID:-} on $(hostname) $(date)"
 
 # ---------------------------------------------------------------------------
@@ -138,7 +141,10 @@ cmake "$SRC_HDF5" \
   -DCTEST_DROP_LOCATION_INIT="/submit.php?project=HDF5" \
   2>&1 | tail -40
 
-ctest -D Continuous -j "$CTEST_JOBS" --output-on-failure 2>&1 | tail -150
+IFS=: read -r wh wm ws <<< "$JOB_WALLTIME"
+STOP_AT=$(date -d "@$(( JOB_START + 10#$wh*3600 + 10#$wm*60 + 10#$ws - TEST_RESERVE_MIN*60 ))" +%H:%M:%S)
+echo "  HDF5 tests stop at $STOP_AT"
+ctest -D Continuous -j "$CTEST_JOBS" --stop-time "$STOP_AT" --output-on-failure 2>&1 | tail -150
 HDF5_RC=${PIPESTATUS[0]}
 echo "  HDF5 ctest exit: $HDF5_RC"
 
